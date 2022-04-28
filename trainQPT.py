@@ -198,6 +198,7 @@ def run(data,
               output = model(im)
         collect_forward_mean(model, phase='no')
         reconfigure_input(model, rounding='fp')
+        print("finish prebias analyzing.....")
 
     param = split_parameters(model, quant_bias=False, black_list=[], split_bias=False, allquant=True)
     ptq = Post_training_quantizer(param,
@@ -225,6 +226,7 @@ def run(data,
               im /= 255  # 0 - 255 to 0.0 - 1.0
               output = model(im)
       forward_calibration_post(model, verbose=False)
+      print('finish calibration....')
 
     #correct bias
     if(correct_bias):
@@ -242,6 +244,7 @@ def run(data,
                 output = model(im)
           #turn on bias correct
           module.bias_correct()
+      print("finish postbias analyzing...") 
 
     #BN retune
     if(bn_retune):
@@ -253,6 +256,7 @@ def run(data,
               im /= 255  # 0 - 255 to 0.0 - 1.0
               output = model(im)
       model.eval()
+      print ("finish retune...")
 
 
     for batch_i, (im, targets, paths, shapes) in enumerate(pbar):
