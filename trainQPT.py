@@ -126,7 +126,7 @@ def run(data,
         # Directories
         save_dir = increment_path(Path(project) / name, exist_ok=exist_ok)  # increment run
         (save_dir / 'labels' if save_txt else save_dir).mkdir(parents=True, exist_ok=True)  # make dir
-
+        
         # Load model
         model = DetectMultiBackend(weights, device=device, dnn=dnn, data=data, fuse=False)
         # model = DetectMultiBackend(weights, device=device, dnn=dnn, data=data)
@@ -174,11 +174,13 @@ def run(data,
         pad = 0.0 if task in ('speed', 'benchmark') else 0.5
         rect = False if task == 'benchmark' else pt  # square inference for benchmarks
         task = task if task in ('train', 'val', 'test') else 'val'  # path to train/val/test images
-        autosplit("/content/datasets/coco/images", weights=(0.5, 0.5, 0.0)) 
-        dataloader = create_dataloader("/content/datasets/coco/autosplit_train.txt", imgsz, batch_size, stride, single_cls, pad=pad, rect=rect,
-                                       workers=workers, prefix=colorstr(f'{task}: '))[0]
-        dataloaderpre = create_dataloader("/content/datasets/coco/autosplit_val.txt", imgsz, batch_size, stride, single_cls, pad=pad, rect=rect,
-                                       workers=workers, prefix=colorstr(f'{task}: '))[0]
+        # autosplit("/content/datasets/coco/images", weights=(0.5, 0.5, 0.0)) 
+        # dataloader = create_dataloader("/content/datasets/coco/autosplit_train.txt", imgsz, batch_size, stride, single_cls, pad=pad, rect=rect,
+                                      #  workers=workers, prefix=colorstr(f'{task}: '))[0]
+        # dataloaderpre = create_dataloader("/content/datasets/coco/autosplit_val.txt", imgsz, batch_size, stride, single_cls, pad=pad, rect=rect,
+                                      #  workers=workers, prefix=colorstr(f'{task}: '))[0]
+        dataloader = create_dataloader(data[task], imgsz, batch_size, stride, single_cls, pad=pad, rect=rect,
+                               workers=workers, prefix=colorstr(f'{task}: '))[0]
 
     seen = 0
     confusion_matrix = ConfusionMatrix(nc=nc)
@@ -256,8 +258,21 @@ def run(data,
               output = model(im)
       model.eval()
       print ("finish retune...")
-      model_cpy = model
 
+    ckpt = {'epoch': 0,
+            'best_fitness': None,
+            'model': model.state_dict(),                 # model.state_dict()為淺拷貝，deepcopy()為深拷貝，model.load_state_dict() 是深拷貝
+            'ema': None,
+            'updates': None,
+            'optimizer': None,                       # state_dict()僅保存和加載模型參數(需先構建好model再.load_dict))
+            'wandb_id': None,
+            'date': None,
+            'black_list': black_list}
+
+    # Save last, best and delete
+    torch.save(ckpt, f'{weights[0][:-3]}Q.pt')
+
+    print ("\nsaving to ", f'{weights[0][:-3]}Q.pt')
 
 
     for batch_i, (im, targets, paths, shapes) in enumerate(pbar):
@@ -395,7 +410,8 @@ def run(data,
     maps = np.zeros(nc) + map
     for i, c in enumerate(ap_class):
         maps[c] = ap[i]
-    return model_cpy
+
+    return (mp, mr, map50, map, *(loss.cpu() / len(dataloader)).tolist()), maps, t
 
 
 def parse_opt():
