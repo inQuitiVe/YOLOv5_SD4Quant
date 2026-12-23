@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT))
 from floatsd4 import is_sd4  # noqa: E402
 from models.yolo import Model  # noqa: E402
 from quant_model import insert_quantizers, load_quantized  # noqa: E402
+from utils import plots  # noqa: E402
 
 
 @pytest.fixture(scope='module')
@@ -60,6 +61,13 @@ def ptq(work):
 def conv_weights(path):
     model = torch.load(path, map_location='cpu', weights_only=False)['model']
     return {k: v for k, v in model.items() if k.endswith('weight') and v.ndim == 4}
+
+
+def test_works_without_the_font(monkeypatch):
+    def no_network(font):
+        raise OSError('no network')
+    monkeypatch.setattr(plots, 'check_font', no_network)
+    assert plots.check_pil_font('missing.ttf', 12).getbbox('abc')[2] > 0
 
 
 def test_post_training_quantization(work, ptq):

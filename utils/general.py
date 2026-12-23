@@ -392,7 +392,7 @@ def check_font(font=FONT):
     # Download font to CONFIG_DIR if necessary
     font = Path(font)
     if not font.exists() and not (CONFIG_DIR / font.name).exists():
-        url = "https://ultralytics.com/assets/" + font.name
+        url = "https://github.com/ultralytics/assets/releases/download/v0.0.0/" + font.name
         LOGGER.info(f'Downloading {url} to {CONFIG_DIR / font.name}...')
         torch.hub.download_url_to_file(url, str(font), progress=False)
 
