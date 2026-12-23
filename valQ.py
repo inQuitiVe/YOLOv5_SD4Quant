@@ -31,7 +31,7 @@ from tqdm import tqdm
 
 #import autoSD
 from autoSD.optim import autoOptimizer, LossScaler
-from autoSD.nn import auto_insert
+from quant_model import insert_quantizers, load_quantized
 from autoSD.utils import get_checkpoint, load_checkpoint, Scale_Backward, split_parameters, reconfigure_input
 from autoSD.quant import quantizer
 from autoSD.post_train import Post_training_quantizer, collect_forward_mean, collect_forward_hist, forward_calibration_post, get_Quantizer
@@ -128,7 +128,7 @@ def run(data,
         plots=True,
         callbacks=Callbacks(),
         compute_loss=None,
-        cfg = "",
+        cfg=ROOT / 'weights/yolov5s-fp32.pt',  # FP32 model with the same structure as weights
         ):
     # Initialize/load model and set device
 
@@ -149,23 +149,11 @@ def run(data,
 
         # Load model
         # Model        
-        ckpt = torch.load(weights[0], map_location=device)  # load checkpoint to CPU to avoid CUDA memory leak
-        model = auto_insert(model, 
-                            act_quant_level=1,                               
-                            fp16_training=True, 
-                            keep_bn_fp32=True,
-                            act_forward_offset=12,
-                            act_forward_structure=[4,3], 
-                            act_forward_rounding='fp', 
-                            act_backward_offset=24, 
-                            act_backward_structure=[5,2], 
-                            act_backward_rounding='fp', 
-                            placement='inout', 
-                            exclude='no', 
-                            verbose=False,
-                            black_list=ckpt['black_list'])
+        half &= device.type != 'cpu'  # FP16 needs a GPU
+        ckpt = torch.load(weights[0], map_location='cpu', weights_only=False)
+        model = insert_quantizers(model, ckpt.get('black_list', []), fp16=half)
 
-        model.load_state_dict(ckpt['model'], strict=False)  # load
+        load_quantized(model, ckpt)
         stride, pt, jit, onnx, engine = model.stride, model.pt, model.jit, model.onnx, model.engine
         imgsz = check_img_size(imgsz, s=stride)  # check image size
         half &= (pt or jit or onnx or engine) and device.type != 'cpu'  # FP16 supported on limited backends with CUDA
@@ -340,7 +328,7 @@ def run(data,
 def parse_opt():
     parser = argparse.ArgumentParser()
     parser.add_argument('--data', type=str, default=ROOT / 'data/coco128.yaml', help='dataset.yaml path')
-    parser.add_argument('--weights', nargs='+', type=str, default=ROOT / 'yolov5s.pt', help='model.pt path(s)')
+    parser.add_argument('--weights', nargs='+', type=str, default=ROOT / 'weights/yolov5s-qat-floatsd4.pt', help='model.pt path(s)')
     parser.add_argument('--batch-size', type=int, default=32, help='batch size')
     parser.add_argument('--imgsz', '--img', '--img-size', type=int, default=640, help='inference size (pixels)')
     parser.add_argument('--conf-thres', type=float, default=0.001, help='confidence threshold')
@@ -360,7 +348,7 @@ def parse_opt():
     parser.add_argument('--exist-ok', action='store_true', help='existing project/name ok, do not increment')
     parser.add_argument('--half', action='store_true', help='use FP16 half-precision inference')
     parser.add_argument('--dnn', action='store_true', help='use OpenCV DNN for ONNX inference')
-    parser.add_argument('--cfg', type=str, default='', help='model.yaml path')
+    parser.add_argument('--cfg', type=str, default=ROOT / 'weights/yolov5s-fp32.pt', help='FP32 model with the same structure as --weights')
     opt = parser.parse_args()
     opt.data = check_yaml(opt.data)  # check YAML
     opt.save_json |= opt.data.endswith('coco.yaml')

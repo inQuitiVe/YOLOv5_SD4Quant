@@ -70,6 +70,9 @@ def select_device(device='', batch_size=0, newline=True):
     s = f'YOLOv5 🚀 {git_describe() or date_modified()} torch {torch.__version__} '  # string
     device = str(device).strip().lower().replace('cuda:', '')  # to string, 'cuda:0' to '0'
     cpu = device == 'cpu'
+    if device == 'mps':  # Apple GPU
+        LOGGER.info(s + 'MPS')
+        return torch.device('mps')
     if cpu:
         os.environ['CUDA_VISIBLE_DEVICES'] = '-1'  # force torch.cuda.is_available() = False
     elif device:  # non-cpu device requested

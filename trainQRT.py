@@ -20,7 +20,7 @@ from tqdm import tqdm
 
 #import autoSD
 from autoSD.optim import autoOptimizer, LossScaler
-from autoSD.nn import auto_insert
+from quant_model import activation_offsets, insert_quantizers, model_bits, start_from_ptq
 from autoSD.utils import get_checkpoint, load_checkpoint, Scale_Backward, split_parameters, reconfigure_input
 from autoSD.quant import quantizer
 from autoSD.post_train import Post_training_quantizer, collect_forward_mean, collect_forward_hist, forward_calibration_post, get_Quantizer
@@ -52,7 +52,6 @@ from utils.loss import ComputeLoss
 from utils.metrics import fitness
 from utils.plots import plot_evolve, plot_labels
 from utils.torch_utils import EarlyStopping, ModelEMA, de_parallel, select_device, torch_distributed_zero_first
-from torchsummary import summary
 
 
 
@@ -120,7 +119,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
     if pretrained:
         with torch_distributed_zero_first(LOCAL_RANK):
             weights = attempt_download(weights)  # download if not found locally
-        ckpt = torch.load(weights, map_location='cpu')  # load checkpoint to CPU to avoid CUDA memory leak
+        ckpt = torch.load(weights, map_location='cpu', weights_only=False)  # load checkpoint to CPU to avoid CUDA memory leak
         model = Model(cfg or ckpt['model'].yaml, ch=3, nc=nc, anchors=hyp.get('anchors')).to(device)  # create
         exclude = ['anchor'] if (cfg or hyp.get('anchors')) and not resume else []  # exclude keys
         csd = ckpt['model'].float().state_dict()  # checkpoint state_dict as FP32
@@ -131,20 +130,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
         model = Model(cfg, ch=3, nc=nc, anchors=hyp.get('anchors')).to(device)  # create
         
     
-    model = auto_insert(model, 
-                        act_quant_level=1,                               
-                        fp16_training=True, 
-                        keep_bn_fp32=True,
-                        act_forward_offset=12,
-                        act_forward_structure=[4,3], 
-                        act_forward_rounding='fp', 
-                        act_backward_offset=24, 
-                        act_backward_structure=[5,2], 
-                        act_backward_rounding='fp', 
-                        placement='inout', 
-                        exclude='no', 
-                        verbose=False,
-                        black_list=[])
+    model = insert_quantizers(model, [], fp16=cuda)
     
 
 
@@ -158,11 +144,10 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
     
     reconfigure_input(model, rounding='fp', fp_structure=[4,3], fp_offset=12)
     ptq.step(adaptive_structure=False, mode='anal')
-    possibility = np.unique(model.model[0].conv[1].weight.cpu().detach().numpy())
-    print("All {} possibility of conv1 weights:".format(len(possibility)))
-    print(possibility)
-    val.run(weights=weights, data=data)
-    trainQPT.run(weights=weights, data=data, bn_retune=True, calibration=True)
+    LOGGER.info(f'Weights: {model_bits(model):,} bits')
+    args = dict(data=data, batch_size=batch_size, imgsz=opt.imgsz, workers=workers, device=opt.device)
+    val.run(weights=[weights], **args)  # mAP before quantization
+    trainQPT.run(weights=[weights], bn_retune=True, calibration=True, **args)  # mAP after it
 
     gs = max(int(model.stride.max()), 32)  # grid size (max stride)
     imgsz = check_img_size(opt.imgsz, gs, floor=gs * 2)  # verify imgsz is gs-multiple
@@ -176,7 +161,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
     with torch.no_grad():
       for batch_i, (im, targets, paths, shapes) in enumerate(pbar):
             im = im.to(device, non_blocking=True)
-            im = im.half()
+            im = im.half() if cuda else im.float()
             im /= 255  # 0 - 255 to 0.0 - 1.0
             output = model(im)
     forward_calibration_post(model, verbose=False)
@@ -186,7 +171,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
     with torch.no_grad():
         for batch_i, (im, targets, paths, shapes) in enumerate(pbar):
             im = im.to(device, non_blocking=True)
-            im = im.half() 
+            im = im.half() if cuda else im.float() 
             im /= 255  # 0 - 255 to 0.0 - 1.0
             output = model(im)
     model.eval()
@@ -233,7 +218,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
     if opt.optimizer == 'Adam':
         # optimizer = Adam(g0, lr=hyp['lr0'], betas=(hyp['momentum'], 0.999))  # adjust beta1 to momentum
         optimizer = autoOptimizer(g0, optimizer='Adam', method='quant',
-                              fp16_training=True, 
+                              fp16_training=cuda, 
                               quant_bias=False,
                               verbose=False,
                               #grad
@@ -255,7 +240,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
     #     optimizer = AdamW(g0, lr=hyp['lr0'], betas=(hyp['momentum'], 0.999))  # adjust beta1 to momentum
     else:
         optimizer = autoOptimizer(g0, optimizer='SGD', method='quant',
-                              fp16_training=True, 
+                              fp16_training=cuda, 
                               quant_bias=False,
                               verbose=False,
                               #grad
@@ -275,8 +260,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
                               add_param_group=[{'params': g1, 'weight_decay': hyp['weight_decay']},{'params': g2}]
                               )
 
-    #optimizer.add_param_group({'params': g1, 'weight_decay': hyp['weight_decay']})  # add g1 with weight_decay
-    #optimizer.add_param_group({'params': g2})  # add g2 (biases)
+    start_from_ptq(optimizer, model, [])
     LOGGER.info(f"{colorstr('optimizer:')} {type(optimizer).__name__} with parameter groups "
                 f"{len(g0)} weight (no decay), {len(g1)} weight, {len(g2)} bias")
     del g0, g1, g2
@@ -291,27 +275,9 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
     # EMA
     ema = ModelEMA(model) if RANK in [-1, 0] else None
 
-    # Resume
+    # The checkpoint is a full-precision model, so its optimizer and average (EMA) do not fit this one
     start_epoch, best_fitness = 0, 0.0
     if pretrained:
-        # Optimizer
-        if ckpt['optimizer'] is not None:
-            optimizer.load_state_dict(ckpt['optimizer'])
-            best_fitness = ckpt['best_fitness']
-
-        # EMA
-        if ema and ckpt.get('ema'):
-            ema.ema.load_state_dict(ckpt['ema'])
-            ema.updates = ckpt['updates']
-
-        # Epochs
-        start_epoch = ckpt['epoch'] + 1
-        if resume:
-            assert start_epoch > 0, f'{weights} training to {epochs} epochs is finished, nothing to resume.'
-        if epochs < start_epoch:
-            LOGGER.info(f"{weights} has been trained for {ckpt['epoch']} epochs. Fine-tuning for {epochs} more epochs.")
-            epochs += ckpt['epoch']  # finetune additional epochs
-
         del ckpt, csd
 
     # DP mode
@@ -483,7 +449,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
                 results, maps, _ = val.run(data_dict,
                                            batch_size=batch_size // WORLD_SIZE * 2,
                                            imgsz=imgsz,
-                                           model=ema.ema,
+                                           model=model,  # the quantized model; the average (EMA) has full-precision weights
                                            single_cls=single_cls,
                                            dataloader=val_loader,
                                            save_dir=save_dir,
@@ -510,7 +476,9 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
                         'updates': ema.updates,
                         'optimizer': optimizer.state_dict(),                       # state_dict()僅保存和加載模型參數(需先構建好model再.load_dict))
                         'wandb_id': loggers.wandb.wandb_run.id if loggers.wandb else None,
-                        'date': datetime.now().isoformat()}
+                        'date': datetime.now().isoformat(),
+                        'black_list': [],
+                        'activation_offsets': activation_offsets(model)}
 
                 # Save last, best and delete
                 torch.save(ckpt, last)
@@ -541,7 +509,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
         LOGGER.info(f'\n{epoch - start_epoch + 1} epochs completed in {(time.time() - t0) / 3600:.3f} hours.')
         for f in last, best:
             if f.exists():
-                strip_optimizer(f,model=deepcopy(de_parallel(model)).half(),ema=deepcopy(ema.ema).half())  # strip optimizers
+                strip_optimizer(f, model=deepcopy(de_parallel(model)))  # keep the FloatSD4 weights, not the average (EMA)
                 if f is best:
                     LOGGER.info(f'\nValidating {f}...')
                     results, _, _ = val.run(data_dict,
