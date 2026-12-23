@@ -17,6 +17,8 @@ if torch.cuda.is_available():
                 os.path.join(current_path, "quant_cuda/quant.cu"),
             ]
     )
+else:  # same results on other devices, see floatsd4.py
+    from floatsd4 import CudaKernels as quant_cuda
 
 __all__ = ["quantizer"]
 
@@ -28,8 +30,6 @@ def quantizer(forward_rounding="identity", backward_rounding="identity",
 
     for rounding in [forward_rounding, backward_rounding]:
         assert rounding in ["identity", "floatsd8", "floatsd4", "floatsd4_ex", "fp"], "Invalid rounding type {:s}".format(rounding)
-
-    assert (torch.cuda.is_available()), "Only support cuda quantizer."
 
     for rounding, offset, fp_struct in zip([forward_rounding, backward_rounding], 
                                            [forward_fp_offset, backward_fp_offset],
@@ -56,7 +56,7 @@ def quantizer(forward_rounding="identity", backward_rounding="identity",
     elif (forward_rounding == "floatsd4_ex"): #floatsd4_ex (15 possible value)
         if (channel_wise):
             fwd_message = '  Forward: floatsd4_ex channel-wise dynamic quantizer'
-            forward_quant = lambda x, bias: quant_cuda.float_quantize_floatsd4_ex_cwise_dynamic(x, torch.Tensor(bias).type(torch.IntTensor).to('cuda:0'))
+            forward_quant = lambda x, bias: quant_cuda.float_quantize_floatsd4_ex_cwise_dynamic(x, torch.as_tensor(bias, dtype=torch.int32, device=x.device))
         else:
             fwd_message = '  Forward: floatsd4_ex dynamic quantizer'
             forward_quant = lambda x, bias: quant_cuda.float_quantize_floatsd4_ex_dynamic(x, bias)

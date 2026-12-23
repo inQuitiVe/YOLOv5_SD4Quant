@@ -33,6 +33,7 @@ from utils.plots import output_to_target, plot_images, plot_val_study
 from utils.torch_utils import select_device, time_sync
 from models.yolo import Model
 
+from quant_model import in_black_list
 from int_quantization import observer, mappings, fake_quantize
 
 int_act_fake_quant = fake_quantize.default_fake_quant
@@ -118,9 +119,8 @@ def run(data,
         plots=True,
         callbacks=Callbacks(),
         compute_loss=None,
-        calibration=False,
-        bn_retune=False,
-        correct_bias=False
+        calibration_batches=32,  # batches used to find the activation ranges
+        black_list=()  # layers that keep full-precision weights
         ):
     # Initialize/load model and set device
     training = model is not None
@@ -154,16 +154,6 @@ def run(data,
         # Data
         data = check_dataset(data)  # check
     
-    model.eval()
-    model.qconfig = log4_per_channel_config
-    torch.quantization.prepare(model, inplace=True)
-    model.eval()
-
-    device = 'cpu'
-    model = model.to(device)
-    torch.quantization.convert(model, mapping= mappings.LOG_MODULE_MAPPING, inplace=True)
-
-
     # Configure
     model.eval()
     is_coco = isinstance(data.get('val'), str) and data['val'].endswith('coco/val2017.txt')  # COCO dataset
@@ -179,6 +169,21 @@ def run(data,
         task = task if task in ('train', 'val', 'test') else 'val'  # path to train/val/test images
         dataloader = create_dataloader(data[task], imgsz, batch_size, stride, single_cls, pad=pad, rect=rect,
                                        workers=workers, prefix=colorstr(f'{task}: '))[0]
+
+    # Quantize the weights to FloatSD4. prepare() below quantizes activations only.
+    for name, m in model.named_modules():
+        if isinstance(m, torch.nn.Conv2d) and not in_black_list(name, black_list):
+            m.weight.data = log_weight_fake_quant_per_channel()(m.weight.data.cpu()).to(m.weight)
+
+    # Quantize the activations to INT8, with ranges from the first batches
+    model.qconfig = log4_per_channel_config
+    torch.quantization.prepare(model, inplace=True)
+    model.to(device)
+    with torch.no_grad():
+        for batch_i, (im, *_) in zip(range(calibration_batches), dataloader):
+            im = im.to(device, non_blocking=True)
+            model((im.half() if half else im.float()) / 255)
+    model.apply(fake_quantize.disable_observer)
 
     seen = 0
     confusion_matrix = ConfusionMatrix(nc=nc)
@@ -328,33 +333,6 @@ def run(data,
     maps = np.zeros(nc) + map
     for i, c in enumerate(ap_class):
         maps[c] = ap[i]
-    
-
-    count = 0
-    with open ("after.txt","w+") as s:
-      for name, param in model.state_dict().items():
-        print(name)
-        if (name.split(".")[-1] == "weight"):
-          print ("param numbers",param.numel(), file=s)
-          print (name, file=s)
-          possibility = np.unique(param.int_repr().detach().numpy())
-          print("All {} possibility of conv1 weights:".format(len(possibility)), "\n", file=s)
-          print(possibility, "\n", file=s)
-          if (len(possibility)<=16):
-            count += 4*param.numel()
-          else: count += 16*param.numel()
-          
-      print ("###############################################################################", file=s)
-      for name, param in model.named_parameters():
-        if (name.split(".")[-1] != "weight"):
-          print ("param numbers",param.numel(), file=s)
-          print (name, file=s)
-          possibility = np.unique(param.cpu().detach().numpy())
-          print("All {} possibility of conv1 weights:".format(len(possibility)), "\n", file=s)
-          print(possibility, "\n", file=s)
-          count += 16*param.numel()
-      print("total parameter count: ",count, file=s)
-
     return (mp, mr, map50, map, *(loss.cpu() / len(dataloader)).tolist()), maps, t
 
 
@@ -381,9 +359,8 @@ def parse_opt():
     parser.add_argument('--exist-ok', action='store_true', help='existing project/name ok, do not increment')
     parser.add_argument('--half', action='store_true', help='use FP16 half-precision inference')
     parser.add_argument('--dnn', action='store_true', help='use OpenCV DNN for ONNX inference')
-    parser.add_argument('--calibration', action='store_true', help='run_calibration')
-    parser.add_argument('--bn_retune', action='store_true', help='BN retune')
-    parser.add_argument('--correct_bias', action='store_true', help='Correct bias')
+    parser.add_argument('--calibration-batches', type=int, default=32, help='batches used to find the activation ranges')
+    parser.add_argument('--black_list', type=str, nargs='+', default=[], help='layers that keep full-precision weights')
     opt = parser.parse_args()
     opt.data = check_yaml(opt.data)  # check YAML
     opt.save_json |= opt.data.endswith('coco.yaml')

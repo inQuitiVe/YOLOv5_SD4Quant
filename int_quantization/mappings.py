@@ -14,7 +14,6 @@ from torch.quantization.stubs import QuantStub, DeQuantStub
 # Map for swapping float module to log quantization supported ones
 LOG_MODULE_MAPPING = {
     nn.Linear: lognn.Linear,
-    nn.ReLU: nnq.ReLU,
     nn.ReLU6: nnq.ReLU6,
     nn.Hardswish: nnq.Hardswish,
     nn.ELU: nnq.ELU,
@@ -47,3 +46,6 @@ LOG_MODULE_MAPPING = {
     nnqat.Linear: lognn.Linear,
     nnqat.Conv2d: lognn.Conv2d,
 }
+
+if hasattr(nnq, 'ReLU'):  # newer PyTorch applies nn.ReLU to quantized tensors directly
+    LOG_MODULE_MAPPING[nn.ReLU] = nnq.ReLU

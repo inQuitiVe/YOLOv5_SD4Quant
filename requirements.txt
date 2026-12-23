@@ -4,12 +4,13 @@
 matplotlib>=3.2.2
 numpy>=1.18.5
 opencv-python>=4.1.2
-Pillow>=7.1.2
+Pillow>=10.1.0
 PyYAML>=5.3.1
 requests>=2.23.0
 scipy>=1.4.1
-torch>=1.7.0
-torchvision>=0.8.1
+packaging
+torch>=1.13.0
+torchvision>=0.14.0
 tqdm>=4.41.0
 
 # Logging -------------------------------------
@@ -35,3 +36,6 @@ seaborn>=0.11.0
 # pycocotools>=2.0  # COCO mAP
 # roboflow
 thop  # FLOPs computation
+
+# FloatSD4 on a GPU ---------------------------
+# ninja  # compiles the CUDA kernels of autoSD at first use

@@ -11,7 +11,7 @@ from tqdm import tqdm
 
 #import autoSD
 from autoSD.optim import autoOptimizer, LossScaler
-from autoSD.nn import auto_insert
+from quant_model import activation_offsets, insert_quantizers, model_bits
 from autoSD.utils import get_checkpoint, load_checkpoint, Scale_Backward, split_parameters, reconfigure_input
 from autoSD.quant import quantizer
 from autoSD.post_train import Post_training_quantizer, collect_forward_mean, collect_forward_hist, forward_calibration_post, get_Quantizer
@@ -146,20 +146,7 @@ def run(data,
         # Data
         data = check_dataset(data)  # check
 
-    model = auto_insert(model, 
-                        act_quant_level=1,                               
-                        fp16_training=True, 
-                        keep_bn_fp32=True,
-                        act_forward_offset=12,
-                        act_forward_structure=[4,3], 
-                        act_forward_rounding='fp', 
-                        act_backward_offset=24, 
-                        act_backward_structure=[5,2], 
-                        act_backward_rounding='fp', 
-                        placement='inout', 
-                        exclude='no', 
-                        verbose=False,
-                        black_list=black_list)
+    model = insert_quantizers(model, black_list, fp16=half)
 
     # Configure
     model.eval()
@@ -167,18 +154,12 @@ def run(data,
     nc = 1 if single_cls else int(data['nc'])  # number of classes
     iouv = torch.linspace(0.5, 0.95, 10).to(device)  # iou vector for mAP@0.5:0.95
     niou = iouv.numel()
-    print(data)
     # Dataloader
     if not training:
         model.warmup(imgsz=(1 if pt else batch_size, 3, imgsz, imgsz), half=half)  # warmup
         pad = 0.0 if task in ('speed', 'benchmark') else 0.5
         rect = False if task == 'benchmark' else pt  # square inference for benchmarks
         task = task if task in ('train', 'val', 'test') else 'val'  # path to train/val/test images
-        # autosplit("/content/datasets/coco/images", weights=(0.5, 0.5, 0.0)) 
-        # dataloader = create_dataloader("/content/datasets/coco/autosplit_train.txt", imgsz, batch_size, stride, single_cls, pad=pad, rect=rect,
-                                      #  workers=workers, prefix=colorstr(f'{task}: '))[0]
-        # dataloaderpre = create_dataloader("/content/datasets/coco/autosplit_val.txt", imgsz, batch_size, stride, single_cls, pad=pad, rect=rect,
-                                      #  workers=workers, prefix=colorstr(f'{task}: '))[0]
         dataloader = create_dataloader(data[task], imgsz, batch_size, stride, single_cls, pad=pad, rect=rect,
                                workers=workers, prefix=colorstr(f'{task}: '))[0]
 
@@ -191,9 +172,7 @@ def run(data,
     loss = torch.zeros(3, device=device)
     jdict, stats, ap, ap_class = [], [], [], []
     pbar = tqdm(dataloader, desc=s, bar_format='{l_bar}{bar:10}{r_bar}{bar:-10b}')  # progress bar
-    # pbarpre = tqdm(dataloaderpre, desc=s, bar_format='{l_bar}{bar:10}{r_bar}{bar:-10b}')  # progress bar
     pbarpre = pbar
-    print(black_list)
 
 
     param = split_parameters(model, quant_bias=False, black_list=black_list, split_bias=False, allquant=True)
@@ -206,34 +185,7 @@ def run(data,
     
     reconfigure_input(model, rounding='fp', fp_structure=[4,3], fp_offset=12)
     ptq.step(adaptive_structure=False, mode='anal')
-    possibility = np.unique(model.model.model[0].conv[1].weight.cpu().detach().numpy())
-    print("All {} possibility of conv1 weights:".format(len(possibility)))
-    print(possibility)
-
-    count = 0
-    with open ("resultv5s.txt","w+") as s:
-      for name, param in model.named_parameters():
-        if (name.split(".")[-1] == "weight" and name.split(".")[-2]!="bn"):
-          print ("param numbers",param.numel(), file=s)
-          print (name, file=s)
-          possibility = np.unique(param.cpu().detach().numpy())
-          print("All {} possibility of conv1 weights:".format(len(possibility)), "\n", file=s)
-          print(possibility, "\n", file=s)
-          if (len(possibility)<=16):
-            count += 4*param.numel()
-          else: count += 16*param.numel()
-          
-      print ("###############################################################################", file=s)
-      for name, param in model.named_parameters():
-        if (name.split(".")[-1] == "weight" and name.split(".")[-2]=="bn"):
-          print ("param numbers",param.numel(), file=s)
-          print (name, file=s)
-          possibility = np.unique(param.cpu().detach().numpy())
-          print("All {} possibility of conv1 weights:".format(len(possibility)), "\n", file=s)
-          print(possibility, "\n", file=s)
-          count += 16*param.numel()
-      print("total parameter count: ",count, file=s)
-
+    LOGGER.info(f'Weights: {model_bits(model):,} bits')
 
     #perform forward calibration
     if (calibration):
@@ -245,7 +197,7 @@ def run(data,
               im /= 255  # 0 - 255 to 0.0 - 1.0
               output = model(im)
       forward_calibration_post(model, verbose=False)
-      print('finish calibration....')
+      LOGGER.info('Calibration done')
 
     #BN retune
     if(bn_retune):
@@ -257,7 +209,7 @@ def run(data,
               im /= 255  # 0 - 255 to 0.0 - 1.0
               output = model(im)
       model.eval()
-      print ("finish retune...")
+      LOGGER.info('BN retune done')
 
     ckpt = {'epoch': 0,
             'best_fitness': None,
@@ -267,12 +219,13 @@ def run(data,
             'optimizer': None,                       # state_dict()僅保存和加載模型參數(需先構建好model再.load_dict))
             'wandb_id': None,
             'date': None,
-            'black_list': black_list}
+            'black_list': black_list,
+            'activation_offsets': activation_offsets(model)}
 
     # Save last, best and delete
     torch.save(ckpt, f'{weights[0][:-3]}Q.pt')
 
-    print ("\nsaving to ", f'{weights[0][:-3]}Q.pt')
+    LOGGER.info(f'Saved to {weights[0][:-3]}Q.pt')
 
 
     for batch_i, (im, targets, paths, shapes) in enumerate(pbar):
