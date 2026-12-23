@@ -3,6 +3,7 @@
 Accuracy is written as mAP@.5 / mAP@.5:.95 on the COCO 2017 validation set. "Report" marks values of the 2022 course report ([PDF, Chinese](https://inquitive.github.io/assets/docs/floatsd4-yolo-report.pdf)). They were measured on the official Ultralytics weights and were not recomputed, except for the model sizes. "Recomputed" marks values measured again in 2026 with the code in this repository.
 
 - [Model size](#model-size)
+- [Multiplications per image](#multiplications-per-image)
 - [Recomputed accuracy](#recomputed-accuracy)
 - [Which layers to keep in full precision](#which-layers-to-keep-in-full-precision)
 - [All YOLOv5 sizes](#all-yolov5-sizes)
@@ -22,9 +23,21 @@ Bits of all weights. A FloatSD4 weight counts 4 bits and every other weight 16. 
 | YOLOv5l | 744,526,848 | 192,058,368 | 3.88× |
 | YOLOv5x | 1,387,267,840 | 354,307,840 | 3.92× |
 
+## Multiplications per image
+
+Products of a weight and an activation in all convolutions, for a 640 × 640 image. Batch normalization and the activation function are not counted. With FloatSD4, only layers 0 and 24 still multiply, and the other products are exponent additions. [`plot_multiplications.py`](plot_multiplications.py) counts them and draws the figure in the README.
+
+| Model | All products (billion) | Multiplications with FloatSD4 (billion) | Fewer by |
+|---|---|---|---|
+| YOLOv5n | 2.23 | 0.36 | 83.9% |
+| YOLOv5s | 8.22 | 0.72 | 91.2% |
+| YOLOv5m | 24.44 | 1.08 | 95.6% |
+| YOLOv5l | 54.50 | 1.44 | 97.4% |
+| YOLOv5x | 102.72 | 1.80 | 98.2% |
+
 ## Recomputed accuracy
 
-All rows use the retrained YOLOv5s in `weights/`, all 5,000 validation images at 640 px, batch size 8 and an Apple GPU. The mAP is computed by YOLOv5's own code, not by pycocotools. The options of each row are in [`results/recomputed.csv`](../results/recomputed.csv). The kept layers ran in FP32.
+All rows use the retrained YOLOv5s in `weights/`, all 5,000 validation images at 640 px, batch size 8 and an Apple GPU. The mAP is computed by YOLOv5's own code, not by pycocotools. The options of each row are in [`results/recomputed.csv`](../results/recomputed.csv). The kept layers were computed in FP32, but their weights come from an FP16 file and need only 16 bits.
 
 | Weights | Activations | Layers kept | Steps | mAP |
 |---|---|---|---|---|
