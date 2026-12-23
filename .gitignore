@@ -11,6 +11,7 @@ runs/
 # Downloaded weights and data
 *.pt
 !weights/*.pt
+weights/*Q.pt
 /datasets/
 wandb/
 

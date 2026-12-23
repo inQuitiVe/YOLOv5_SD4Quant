@@ -154,18 +154,12 @@ def run(data,
     nc = 1 if single_cls else int(data['nc'])  # number of classes
     iouv = torch.linspace(0.5, 0.95, 10).to(device)  # iou vector for mAP@0.5:0.95
     niou = iouv.numel()
-    print(data)
     # Dataloader
     if not training:
         model.warmup(imgsz=(1 if pt else batch_size, 3, imgsz, imgsz), half=half)  # warmup
         pad = 0.0 if task in ('speed', 'benchmark') else 0.5
         rect = False if task == 'benchmark' else pt  # square inference for benchmarks
         task = task if task in ('train', 'val', 'test') else 'val'  # path to train/val/test images
-        # autosplit("/content/datasets/coco/images", weights=(0.5, 0.5, 0.0)) 
-        # dataloader = create_dataloader("/content/datasets/coco/autosplit_train.txt", imgsz, batch_size, stride, single_cls, pad=pad, rect=rect,
-                                      #  workers=workers, prefix=colorstr(f'{task}: '))[0]
-        # dataloaderpre = create_dataloader("/content/datasets/coco/autosplit_val.txt", imgsz, batch_size, stride, single_cls, pad=pad, rect=rect,
-                                      #  workers=workers, prefix=colorstr(f'{task}: '))[0]
         dataloader = create_dataloader(data[task], imgsz, batch_size, stride, single_cls, pad=pad, rect=rect,
                                workers=workers, prefix=colorstr(f'{task}: '))[0]
 
@@ -178,9 +172,7 @@ def run(data,
     loss = torch.zeros(3, device=device)
     jdict, stats, ap, ap_class = [], [], [], []
     pbar = tqdm(dataloader, desc=s, bar_format='{l_bar}{bar:10}{r_bar}{bar:-10b}')  # progress bar
-    # pbarpre = tqdm(dataloaderpre, desc=s, bar_format='{l_bar}{bar:10}{r_bar}{bar:-10b}')  # progress bar
     pbarpre = pbar
-    print(black_list)
 
 
     param = split_parameters(model, quant_bias=False, black_list=black_list, split_bias=False, allquant=True)
@@ -205,7 +197,7 @@ def run(data,
               im /= 255  # 0 - 255 to 0.0 - 1.0
               output = model(im)
       forward_calibration_post(model, verbose=False)
-      print('finish calibration....')
+      LOGGER.info('Calibration done')
 
     #BN retune
     if(bn_retune):
@@ -217,7 +209,7 @@ def run(data,
               im /= 255  # 0 - 255 to 0.0 - 1.0
               output = model(im)
       model.eval()
-      print ("finish retune...")
+      LOGGER.info('BN retune done')
 
     ckpt = {'epoch': 0,
             'best_fitness': None,
@@ -233,7 +225,7 @@ def run(data,
     # Save last, best and delete
     torch.save(ckpt, f'{weights[0][:-3]}Q.pt')
 
-    print ("\nsaving to ", f'{weights[0][:-3]}Q.pt')
+    LOGGER.info(f'Saved to {weights[0][:-3]}Q.pt')
 
 
     for batch_i, (im, targets, paths, shapes) in enumerate(pbar):

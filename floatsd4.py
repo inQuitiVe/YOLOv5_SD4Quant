@@ -9,6 +9,7 @@ tests/test_floatsd4.py checks. They run on any device, so the quantizer no longe
 """
 
 import math
+from functools import lru_cache
 
 import torch
 
@@ -36,12 +37,7 @@ def sd4(x, offset):
     return torch.where((exp < low) | (x == 0), torch.zeros_like(out), out)
 
 
-def fp(x, offset, exponent, mantissa, clip=True):
-    """Quantize to a float with the given exponent and mantissa bits.
-
-    Values above the range become the largest value, or infinity when clip is False.
-    """
-    x = x.float()
+def _fp(x, offset, exponent, mantissa, clip):
     sign, exp, mant = _split(x, mantissa)
     low = 127 - offset
     high = low if exponent == 0 else low + 2 ** exponent - (1 if mantissa else 2)
@@ -56,6 +52,25 @@ def fp(x, offset, exponent, mantissa, clip=True):
     magnitude = torch.where(exp > high, largest, magnitude)
     out = (sign | magnitude.to(torch.int32)).view(torch.float32)
     return torch.where((exp < low - 1) | (x == 0), torch.zeros_like(out), out)
+
+
+@lru_cache(maxsize=None)
+def _fp_table(offset, exponent, mantissa, clip, device):
+    """Result of _fp for every sign, exponent and mantissa that rounding can give."""
+    bits = torch.arange(-(1 << (8 + mantissa)), 1 << (8 + mantissa)) << (23 - mantissa)
+    return _fp(bits.to(torch.int32).view(torch.float32), offset, exponent, mantissa, clip).to(device)
+
+
+def fp(x, offset, exponent, mantissa, clip=True):
+    """Quantize to a float with the given exponent and mantissa bits.
+
+    Values above the range become the largest value, or infinity when clip is False.
+    """
+    shift = 23 - mantissa
+    bits = x.float().contiguous().view(torch.int32)
+    index = ((bits + (1 << (shift - 1))) >> shift) + (1 << (8 + mantissa))
+    table = _fp_table(offset, exponent, mantissa, clip, x.device)
+    return table.index_select(0, index.view(-1)).view(x.shape)
 
 
 def best_offset(x):
