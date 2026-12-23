@@ -1,27 +1,38 @@
-# YOLOv5 with 4-bit FloatSD4 Weights
+# FloatSD4-YOLO: YOLOv5 with 4-bit Weights
 
-[![CI](https://github.com/inQuitiVe/YOLOv5_SD4Quant/actions/workflows/ci.yml/badge.svg)](https://github.com/inQuitiVe/YOLOv5_SD4Quant/actions/workflows/ci.yml)
+[![CI](https://github.com/inQuitiVe/floatsd4-yolo/actions/workflows/ci.yml/badge.svg)](https://github.com/inQuitiVe/floatsd4-yolo/actions/workflows/ci.yml)
 
-FloatSD4 stores a weight in 4 bits as zero or a signed power of two, so hardware can replace each multiplication by an exponent addition. This project brings the format to the object detector YOLOv5 and measures how much accuracy it costs.
+**Why it is needed.** For each 640 × 640 image, the object detector YOLOv5s performs 8.2 billion multiplications with 28.9 MB of 32-bit floating-point (FP32) weights. A hardware accelerator pays for both, in multipliers and in memory. FloatSD4 reduces both with one format. It stores a weight in 4 bits as zero or a signed power of two, so a multiplication becomes an addition of exponents. The lab that developed the tools had used them on image classification, and whether the format holds for a larger and more complex model was open.
 
-![Detections with FP32 weights and with FloatSD4 weights](assets/fp32_vs_floatsd4.jpg)
+**What I contributed.** I brought the lab's FloatSD4 tools to YOLOv5 and found the steps that recover its accuracy without training. YOLOv5s keeps 89% of its mAP@.5, the main measure of detection accuracy in this project:
 
-*Post-training quantized YOLOv5s. On this image it finds the same five objects as the FP32 model.*
+| YOLOv5s on COCO | FP32 | FloatSD4 | Change |
+|---|---|---|---|
+| Memory for all weights | 28.9 MB (14.5 MB in FP16) | 4.0 MB | **7.3× smaller** (3.6×) |
+| Convolution multiplications per image | 8.2 billion | 0.7 billion | **91% fewer** |
+| mAP@.5 | 0.545 | 0.485 | 0.060 lower |
+| mAP@.5:.95 (stricter) | 0.344 | 0.278 | 0.066 lower |
+
+Rounding the weights to FloatSD4 and the activations to 8-bit floating point leaves a detector that finds almost nothing (mAP@.5 0.012). Three steps bring it back to 0.485. They set the activation ranges from data (*calibration*), recompute the batch-norm statistics (*BN retune*), and keep two small layers in full precision. The first two use the validation images, without their labels.
+
+**A larger FloatSD4 model can replace a smaller FP16 one.** YOLOv5m in FloatSD4 matches YOLOv5s in FP16 (mAP@.5 0.568 against 0.561) with 7.6× fewer multiplications and 23% less weight memory. In exchange, it performs 23.4 billion exponent additions and 3× as many accumulations.
+
+![Accuracy against convolution multiplications per image for the five YOLOv5 sizes, in FP16 and in FloatSD4](assets/multiplications_vs_accuracy.png)
+
+*The letters are the YOLOv5 sizes. Products with a FloatSD4 weight are exponent additions and are not counted, nor are batch normalization and the activation function. The accuracy is from the 2022 report, on the official YOLOv5 weights, where YOLOv5s falls from 0.561 to 0.449. The table above uses the weights retrained in this project.*
 
 ## At a glance
 
 | Property | Value |
 |---|---|
 | Model and data | YOLOv5s, 640 px, COCO 2017 validation set (5,000 images) |
-| Weights | FloatSD4, 4 bits: 0 or ±2<sup>e</sup>, seven exponents |
+| Weights | 7.2 million, in FloatSD4 (4 bits): 0 or ±2<sup>e</sup>, seven exponents |
 | Activations | FP8 (8-bit floating point): 1 sign, 4 exponent and 3 mantissa bits |
-| Size of all weights | 115.6 Mbit in FP16 (16-bit floating point), 31.8 Mbit quantized (3.6× smaller) |
-| Accuracy in FP32 (32-bit floating point) | 0.545 / 0.344 |
-| Accuracy with 4-bit weights | 0.485 / 0.278, without training |
-| Exception | The first and the last layer stay in full precision |
+| Exception | The first and the last layer stay in full precision (3.2% of the weights, counted as FP16) |
+| Training | None. Quantization-aware training was tried as well and gave less |
 | Check it yourself | Weights are included, and no GPU is needed |
 
-Accuracy is always written as mAP@.5 / mAP@.5:.95, the mean average precision. The first number accepts a box that overlaps the true box by 50%, the second averages over overlaps from 50% to 95%. "Layer" means one of the 25 numbered blocks of YOLOv5, from 0 (first) to 24 (last).
+FP16 is 16-bit floating point. From here on, accuracy is written as mAP@.5 / mAP@.5:.95, the mean average precision. The first number accepts a box that overlaps the true box by 50%, the second averages over overlaps from 50% to 95%. "Layer" means one of the 25 numbered blocks of YOLOv5, from 0 (first) to 24 (last).
 
 ```mermaid
 flowchart TB
@@ -85,14 +96,16 @@ The numbers are from the 2022 course report ([PDF, Chinese](https://inquitive.gi
 | Quantization and training scripts | Short runs on two images, on a CPU | Run (also in CI) | `pytest tests/test_scripts.py` |
 | FP32 accuracy | 5,000 validation images | Equal to the training log | see [Run it](#run-it) |
 | 4-bit accuracy | Same images | See [Results](#results) | see [Run it](#run-it) |
-| Size of all weights | Bits counted for the five YOLOv5 sizes | Equal to the 2022 report | printed by `trainQPT.py` |
+| Memory for all weights | Bits counted for the five YOLOv5 sizes | Equal to the 2022 report | printed by `trainQPT.py` |
+| Convolution multiplications per image | Counted in every convolution of the five sizes | See [All YOLOv5 sizes](#all-yolov5-sizes) | `python docs/plot_multiplications.py` |
 
 **Not covered:**
 - Calibration and BN retune use the validation images, without their labels, as in 2022. Images outside the test set would be a stricter test.
 - The full trainings were not repeated. Parts of their logs are in `results/training/`.
 - The CUDA kernels were not run again, only the same code compiled for a CPU.
 - The report's results with INT8 activations are not used. Measured again, FloatSD4 weights with INT8 activations and layers 0 and 24 kept give 0.393 / 0.200, without BN retune ([details](docs/experiments.md#int8-activations)).
-- No hardware was built, so there is no measured energy or speed.
+- INT8 weights were not measured. They would take 7.2 MB for YOLOv5s, against 4.0 MB in FloatSD4.
+- No hardware was built. The multiplications are counted from the model, and energy and speed were not measured.
 
 ## Results
 
@@ -100,10 +113,11 @@ Unless marked as from the 2022 report, the values were measured in 2026 on the i
 
 ### Insights
 
-1. **BN retune recovers most of the accuracy.** Rounding shifts the statistics that batch normalization relies on. With rounding alone almost nothing is detected, and calibration adds little. Recomputing the statistics brings mAP@.5 from 0.015 to 0.431.
-2. **Two small layers are worth keeping.** The first and the last layer hold 3.2% of the weights. Keeping them in full precision adds 0.054 to mAP@.5.
-3. **Larger models lose less.** In the 2022 report, mAP@.5 falls by 0.175 for the smallest model, YOLOv5n, and by 0.034 for the largest, YOLOv5x.
-4. **Measure the weights that will be deployed.** The training log gives 0.368 / 0.206 for quantization-aware training, but it scored an FP32 average of the weights. The 4-bit weights reach 0.309 / 0.147.
+1. **Quantize a larger model instead of choosing a smaller one.** In the 2022 report, YOLOv5x with FloatSD4 is more accurate than YOLOv5m in FP16 (0.649 against 0.635). It takes about the same weight memory (44.3 against 42.3 MB) and 13.6× fewer multiplications. The price is 101 billion exponent additions per image.
+2. **BN retune recovers most of the accuracy.** Rounding shifts the statistics that batch normalization relies on. With rounding alone almost nothing is detected, and calibration adds little. Recomputing the statistics brings mAP@.5 from 0.015 to 0.431.
+3. **Two small layers are worth keeping.** The first and the last layer hold 3.2% of the weights. Keeping them in full precision adds 0.054 to mAP@.5.
+4. **Larger models lose less.** In the 2022 report, mAP@.5 falls by 0.175 for the smallest model, YOLOv5n, and by 0.034 for the largest, YOLOv5x.
+5. **Measure the weights that will be deployed.** The training log gives 0.368 / 0.206 for quantization-aware training, but it scored an FP32 average of the weights. The 4-bit weights reach 0.309 / 0.147.
 
 ### YOLOv5s
 
@@ -118,17 +132,21 @@ Unless marked as from the 2022 report, the values were measured in 2026 on the i
 
 \*Trained for 31 epochs from random weights. The FP32 model was trained for 338.
 
+![Detections with FP32 weights and with FloatSD4 weights](assets/fp32_vs_floatsd4.jpg)
+
+*Post-training quantized YOLOv5s. On this image it finds the same five objects as the FP32 model.*
+
 ### All YOLOv5 sizes
 
-From the 2022 report, on the official weights, with layers 0 and 24 in full precision. Only the sizes were recomputed.
+From the 2022 report, on the official weights, with layers 0 and 24 in full precision. The memory and the multiplications were computed again in 2026.
 
-| Model | FP32 | FloatSD4 | Size of all weights (Mbit) |
-|---|---|---|---|
-| YOLOv5n | 0.451 / 0.268 | 0.276 / 0.131 | 29.9 → 8.9 |
-| YOLOv5s | 0.561 / 0.361 | 0.449 / 0.250 | 115.6 → 31.8 |
-| YOLOv5m | 0.635 / 0.441 | 0.568 / 0.362 | 338.7 → 89.1 |
-| YOLOv5l | 0.668 / 0.479 | 0.626 / 0.421 | 744.5 → 192.1 |
-| YOLOv5x | 0.683 / 0.496 | 0.649 / 0.445 | 1,387.3 → 354.3 |
+| Model | Original accuracy | FloatSD4 accuracy | Weight memory, FP16 → FloatSD4 (MB) | Convolution multiplications per image (billions) |
+|---|---|---|---|---|
+| YOLOv5n | 0.451 / 0.268 | 0.276 / 0.131 | 3.7 → 1.1 | 2.2 → 0.4 |
+| YOLOv5s | 0.561 / 0.361 | 0.449 / 0.250 | 14.5 → 4.0 | 8.2 → 0.7 |
+| YOLOv5m | 0.635 / 0.441 | 0.568 / 0.362 | 42.3 → 11.1 | 24.4 → 1.1 |
+| YOLOv5l | 0.668 / 0.479 | 0.626 / 0.421 | 93.1 → 24.0 | 54.5 → 1.4 |
+| YOLOv5x | 0.683 / 0.496 | 0.649 / 0.445 | 173.4 → 44.3 | 102.7 → 1.8 |
 
 [docs/experiments.md](docs/experiments.md) has the layer search, the results with INT8 activations, the training logs and the errors found in the 2022 code.
 
@@ -137,8 +155,8 @@ From the 2022 report, on the official weights, with layers 0 and 24 in full prec
 Python 3.10 or later. The tests and the detection need no GPU:
 
 ```bash
-git clone https://github.com/inQuitiVe/YOLOv5_SD4Quant.git
-cd YOLOv5_SD4Quant
+git clone https://github.com/inQuitiVe/floatsd4-yolo.git
+cd floatsd4-yolo
 pip install -r requirements.txt pytest
 pytest tests
 python detectQ.py   # quantization-aware weights on two sample images, writes to runs/detect
