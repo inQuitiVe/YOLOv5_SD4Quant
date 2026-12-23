@@ -116,7 +116,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
     if pretrained:
         with torch_distributed_zero_first(LOCAL_RANK):
             weights = attempt_download(weights)  # download if not found locally
-        ckpt = torch.load(weights, map_location='cpu')  # load checkpoint to CPU to avoid CUDA memory leak
+        ckpt = torch.load(weights, map_location='cpu', weights_only=False)  # load checkpoint to CPU to avoid CUDA memory leak
         model = Model(cfg or ckpt['model'].yaml, ch=3, nc=nc, anchors=hyp.get('anchors')).to(device)  # create
         exclude = ['anchor'] if (cfg or hyp.get('anchors')) and not resume else []  # exclude keys
         csd = ckpt['model'].float().state_dict()  # checkpoint state_dict as FP32
@@ -283,11 +283,8 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
                 f'Using {train_loader.num_workers * WORLD_SIZE} dataloader workers\n'
                 f"Logging results to {colorstr('bold', save_dir)}\n"
                 f'Starting training for {epochs} epochs...')
-    model.eval()
     model.qconfig = log4_per_channel_config
-    torch.quantization.prepare(model, inplace=True)
-    print(model)
-    ### retrain model
+    model.train()  # prepare_qat needs training mode
     torch.quantization.prepare_qat(model, inplace=True)
     
     for epoch in range(start_epoch, epochs):  # epoch ------------------------------------------------------------------
@@ -336,7 +333,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
 
             # Forward
             #with amp.autocast(enabled=cuda):
-            pred = model.half()(imgs.half())  # forward
+            pred = model.half()(imgs.half()) if cuda else model(imgs)  # forward
             loss, loss_items = compute_loss(pred, targets.to(device))  # loss scaled by batch_size
             if RANK != -1:
                     loss *= WORLD_SIZE  # gradient averaged between devices in DDP mode
@@ -381,7 +378,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
                 results, maps, _ = val.run(data_dict,
                                            batch_size=batch_size // WORLD_SIZE * 2,
                                            imgsz=imgsz,
-                                           model=ema.ema,
+                                           model=model,  # the quantized model; the average (EMA) has full-precision weights
                                            single_cls=single_cls,
                                            dataloader=val_loader,
                                            save_dir=save_dir,

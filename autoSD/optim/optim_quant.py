@@ -128,7 +128,7 @@ class OptimLP_Q(Optimizer):
 						else:
 							if (self.channel_wise):
 								offset_array = np.array([offset] * channel)
-								offset_tensor = torch.IntTensor(offset_array).cuda().contiguous()
+								offset_tensor = torch.as_tensor(offset_array, dtype=torch.int32, device=p.device)
 								group['offset'][i] = offset_tensor
 							else:
 								group['offset'][i] = offset

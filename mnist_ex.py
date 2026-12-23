@@ -106,7 +106,7 @@ def train(args, model, device, train_loader, optimizer, epoch):
     model.train()
     for batch_idx, (data, target) in enumerate(train_loader):
         data, target = data.to(device), target.to(device)
-        # print(data.max())
+        data = data.to(next(model.parameters()).dtype)
         optimizer.zero_grad()
         output = model(data)
         loss = F.cross_entropy(output, target)
@@ -144,6 +144,7 @@ def test(model, device, test_loader, half=False):
 def main():
     # Training settings
     parser = argparse.ArgumentParser(description='PyTorch MNIST Example')
+    parser.add_argument('--data', default='datasets/MNIST', help='MNIST folder, downloaded if missing')
     parser.add_argument('--batch-size', type=int, default=128, metavar='N',
                         help='input batch size for training (default: 64)')
     parser.add_argument('--test-batch-size', type=int, default=1000, metavar='N',
@@ -189,10 +190,9 @@ def main():
         transforms.ToTensor()
         ])
 
-    ## need to modify data path here
-    dataset1 = datasets.MNIST("/home/user2/data/MNIST/", train=True, download=True,
+    dataset1 = datasets.MNIST(args.data, train=True, download=True,
                        transform=transform)
-    dataset2 = datasets.MNIST("/home/user2/data/MNIST/", train=False,
+    dataset2 = datasets.MNIST(args.data, train=False,
                        transform=transform)
     train_loader = torch.utils.data.DataLoader(dataset1,**train_kwargs)
     test_loader = torch.utils.data.DataLoader(dataset2, **test_kwargs)
@@ -213,6 +213,7 @@ def main():
     ### post-quant
     model = Net().to(device)
     model.load_state_dict(torch.load("mnist_test_FP32.pt"))
+    model.eval()  # fuse_model needs evaluation mode
     model.fuse_model()
 
     test_accuracy = test(model, device, test_loader)
@@ -221,20 +222,21 @@ def main():
     model.qconfig = log4_per_channel_config
     torch.quantization.prepare(model, inplace=True)
     model.eval()
-    test_accuracy = test(model.half(), device, test_loader, half=True)
+    test_accuracy = test(model.half() if use_cuda else model, device, test_loader, half=use_cuda)
     # torch.quantization.convert(model, mapping= mappings.LOG_MODULE_MAPPING, inplace=True)
 
     print("FloatSD4 accuracy after post quant = ", test_accuracy/100)
 
 
     ### retrain model
+    model.train()  # prepare_qat needs training mode
     torch.quantization.prepare_qat(model, inplace=True)
 
     for epoch in range(1, args.retrain_epochs + 1):
-        train(args, model.half(), device, train_loader, optimizer, epoch)
+        train(args, model.half() if use_cuda else model, device, train_loader, optimizer, epoch)
 
         model.apply(fake_quantize.disable_observer)
-        test(model, device, test_loader)
+        test(model, device, test_loader, half=use_cuda)
         model.apply(fake_quantize.enable_observer)
 
         scheduler.step()

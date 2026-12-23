@@ -94,15 +94,16 @@ def attempt_load(weights, map_location=None, inplace=True, fuse=True, model_trai
     model = Ensemble()
       
     for w in weights if isinstance(weights, list) else [weights]:
-        ckpt = torch.load(attempt_download(w), map_location=map_location)  # load
+        ckpt = torch.load(attempt_download(w), map_location='cpu', weights_only=False)  # load
         model_ckpt = ckpt['ema' if ckpt.get('ema') else 'model']
         if model_train != None:
-          model_train.load_state_dict(model_ckpt)
+          from quant_model import load_quantized
+          load_quantized(model_train, ckpt)  # the FloatSD4 weights, not the average (EMA)
           model_ckpt = model_train
         if fuse:
-            model.append(model_ckpt.float().fuse().eval())  # FP32 model
+            model.append(model_ckpt.float().fuse().eval().to(map_location))  # FP32 model
         else:
-            model.append(model_ckpt.float().eval())  # without layer fuse
+            model.append(model_ckpt.float().eval().to(map_location))  # without layer fuse
 
     # Compatibility updates
     for m in model.modules():
@@ -112,6 +113,8 @@ def attempt_load(weights, map_location=None, inplace=True, fuse=True, model_trai
                 if not isinstance(m.anchor_grid, list):  # new Detect Layer compatibility
                     delattr(m, 'anchor_grid')
                     setattr(m, 'anchor_grid', [torch.zeros(1)] * m.nl)
+        elif type(m) is nn.Upsample and not hasattr(m, 'recompute_scale_factor'):
+            m.recompute_scale_factor = None  # torch 1.11.0 compatibility
         elif type(m) is Conv:
             m._non_persistent_buffers_set = set()  # pytorch 1.6.0 compatibility
 

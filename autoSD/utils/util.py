@@ -1,12 +1,11 @@
 import torch
-from torch._six import string_classes
 import collections.abc as container_abcs
 import numpy as np
 
 def applier(value, fn):
 	if isinstance(value, torch.Tensor):
 		return fn(value)
-	elif isinstance(value, string_classes):
+	elif isinstance(value, (str, bytes)):
 		return value
 	elif isinstance(value, np.ndarray):
 		return value
