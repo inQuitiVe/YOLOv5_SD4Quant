@@ -26,7 +26,8 @@ def insert_quantizers(model, black_list=(), fp16=True):
 
 
 def _plain(name):
-    # trainQPT.py saves the model inside a DetectMultiBackend, which puts 'model.' before every name
+    # Multi-GPU training puts 'module.' before every name, and the DetectMultiBackend of trainQPT.py 'model.'
+    name = name.removeprefix('module.')
     return name[6:] if name.startswith('model.model.') else name
 
 
