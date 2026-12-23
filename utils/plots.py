@@ -55,11 +55,12 @@ def check_pil_font(font=FONT, size=10):
     try:
         return ImageFont.truetype(str(font) if font.exists() else font.name, size)
     except Exception:  # download if missing
-        check_font(font)
         try:
+            check_font(font)
             return ImageFont.truetype(str(font), size)
-        except TypeError:
-            check_requirements('Pillow>=8.4.0')  # known issue https://github.com/ultralytics/yolov5/issues/5374
+        except Exception as e:  # for example without a network
+            LOGGER.info(f'{font.name} is not available ({e}), using the default font of Pillow')
+            return ImageFont.load_default(size)
 
 
 class Annotator:
