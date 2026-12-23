@@ -116,6 +116,7 @@ The FloatSD4 values above were measured on the *EMA*, the FP32 average of the we
 | `trainQAT.py`, `trainQRT.py`, `int8Q.py`, `int8Qsd.py` | Validation scored the EMA, which has FP32 weights | Scores the quantized model |
 | `trainQAT.py`, `trainQRT.py` | The end of the training replaced the 4-bit weights by the EMA | Keeps the 4-bit weights |
 | `trainQAT.py`, `trainQRT.py` | Starting from post-training weights clipped them to ±0.25 and ignored the layers kept in full precision | Uses their exponent ranges and kept layers |
+| `int8Q.py`, `int8Qsd.py` | Saving a checkpoint left the model in FP16 | Saves a copy |
 | `trainQPT.py` | The exponent ranges found by calibration were not saved | Saved and loaded |
 | `valQ.py`, `detectQ.py` | A checkpoint with other names loaded nothing, without an error | An error |
 | `Int8QPT.py` | The first two versions rounded only the activations, and the third stopped with an error | Rounds weights and activations |

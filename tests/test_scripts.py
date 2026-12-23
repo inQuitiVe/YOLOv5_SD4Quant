@@ -12,7 +12,7 @@ ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
 from floatsd4 import is_sd4  # noqa: E402
 from models.yolo import Model  # noqa: E402
-from quant_model import insert_quantizers, load_quantized  # noqa: E402
+from quant_model import activation_offsets, in_black_list, insert_quantizers, load_quantized  # noqa: E402
 from utils import plots  # noqa: E402
 
 
@@ -93,6 +93,15 @@ def test_reload_gives_the_same_output(ptq):
         load_quantized(build(), {'model': {'x' + k: v for k, v in ckpt['model'].items()}})
 
 
+def test_parallel_training_keeps_the_offsets(ptq):
+    # DataParallel puts 'module.' before every name, as the multi-GPU training of trainQRT.py does
+    ckpt = torch.load(ptq, map_location='cpu', weights_only=False)
+    model = load_quantized(insert_quantizers(Model(ROOT / 'models/yolov5n.yaml'), ckpt['black_list'], fp16=False), ckpt)
+    parallel = torch.nn.DataParallel(model)
+    assert activation_offsets(parallel) == activation_offsets(model)
+    assert in_black_list('module.model.24.m.0', [24])
+
+
 @pytest.mark.parametrize('start', ['scratch', 'ptq'])
 def test_training_updates_quantized_weights(work, ptq, start):
     weights = ptq if start == 'ptq' else ''
@@ -114,4 +123,11 @@ def test_retraining(work):
 
 def test_int8_activations(work):
     run(work, 'Int8QPT', 'int8', '--weights', work / 'fp32.pt')
-    run(work, 'int8Q', 'int8q', '--weights', work / 'fp32.pt', '--epochs', 1, '--noautoanchor')
+
+
+def test_int8_training(work):
+    # Two epochs in each script, because saving a checkpoint must not change the model of the next epoch
+    run(work, 'int8Q', 'int8q', '--weights', work / 'fp32.pt', '--epochs', 2, '--noautoanchor')
+    log = run(work, 'int8Qsd', 'int8qsd', '--weights', work / 'runs/int8q/weights/last.pt',
+              '--cfg', ROOT / 'models/yolov5n.yaml', '--epochs', 4, '--noautoanchor')  # continues after epoch 2
+    assert '3/3' in log
