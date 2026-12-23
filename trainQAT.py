@@ -20,7 +20,7 @@ from tqdm import tqdm
 
 #import autoSD
 from autoSD.optim import autoOptimizer, LossScaler
-from autoSD.nn import auto_insert
+from quant_model import activation_offsets, insert_quantizers, load_quantized, model_bits, start_from_ptq
 from autoSD.utils import get_checkpoint, load_checkpoint, Scale_Backward
 
 
@@ -49,7 +49,6 @@ from utils.loss import ComputeLoss
 from utils.metrics import fitness
 from utils.plots import plot_evolve, plot_labels
 from utils.torch_utils import EarlyStopping, ModelEMA, de_parallel, select_device, torch_distributed_zero_first
-from torchsummary import summary
 
 
 
@@ -112,59 +111,21 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
     is_coco = isinstance(val_path, str) and val_path.endswith('coco/val2017.txt')  # COCO dataset
 
     # Model
-    # create model
-    
-    # load checkpoint
     check_suffix(weights, '.pt')  # check weights
     pretrained = weights.endswith('.pt')
-    black_list=""
-    weights_cpy = weights
+    black_list = []  # layers that keep full-precision weights
     if pretrained:
         with torch_distributed_zero_first(LOCAL_RANK):
             weights = attempt_download(weights)  # download if not found locally
+        ckpt = torch.load(weights, map_location='cpu', weights_only=False)  # from trainQPT.py or trainQAT.py
+        assert 'black_list' in ckpt, f'{weights} is not quantized, run trainQPT.py on it first'
+        black_list = ckpt['black_list']
+    model = Model(cfg or ROOT / 'models/yolov5s.yaml', ch=3, nc=nc, anchors=hyp.get('anchors')).to(device)  # create
+    model = insert_quantizers(model, black_list, fp16=cuda)
+    if pretrained:
+        load_quantized(model, ckpt)
+        LOGGER.info(f'Transferred {len(ckpt["model"])} items from {weights}')  # report
 
-        origin = attempt_download("yolov5s.pt")  # download if not found locally
-        ckpt = torch.load(origin, map_location='cpu')  # load checkpoint to CPU to avoid CUDA memory leak
-        model = Model(cfg or ckpt['model'].yaml, ch=3, nc=nc, anchors=hyp.get('anchors')).to(device)  # create
-        exclude = ['anchor'] if (cfg or hyp.get('anchors')) and not resume else []  # exclude keys
-        csd = ckpt['model'].float().state_dict()  # checkpoint state_dict as FP32
-        csd = intersect_dicts(csd, model.state_dict(), exclude=exclude)  # intersect
-        model.load_state_dict(csd, strict=False)  # load
-
-
-        
-        ckpt = torch.load(weights[0] if isinstance(weights, list) else weights, map_location=device)  # load checkpoint to CPU to avoid CUDA memory leak
-        # exclude = ['anchor'] if (cfg or hyp.get('anchors')) and not resume else []  # exclude keys
-        # csd = intersect_dicts(ckpt['model'], model.state_dict(), exclude=exclude)  # intersect
-        # csd = ckpt['model']
-        # model = Model(cfg, ch=3, nc=nc, anchors=hyp.get('anchors')).to(device)  # create
-        black_list = ckpt["black_list"]
-        print("blacklist",ckpt["black_list"])
-        model = auto_insert(model, 
-                        act_quant_level=1,                               
-                        fp16_training=True, 
-                        keep_bn_fp32=True,
-                        act_forward_offset=12,
-                        act_forward_structure=[4,3], 
-                        act_forward_rounding='fp', 
-                        act_backward_offset=24, 
-                        act_backward_structure=[5,2], 
-                        act_backward_rounding='fp', 
-                        placement='inout', 
-                        exclude='no', 
-                        verbose=False,
-                        black_list=ckpt["black_list"]) 
-        import collections
-        ckpt['model'] = collections.OrderedDict([(i[6:],j) for i,j in ckpt['model'].items()])
-        model.load_state_dict(ckpt['model'], strict=False)  # load
-        
-        
-
-    # model = model.half()    
-
-        
-    
-    LOGGER.info(f'Transferred {len(csd)}/{len(model.state_dict())} items from {weights}')  # report
     # Freeze
     freeze = [f'model.{x}.' for x in (freeze if len(freeze) > 1 else range(freeze[0]))]  # layers to freeze
     for k, v in model.named_parameters():
@@ -198,33 +159,8 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
         elif hasattr(v, 'weight') and isinstance(v.weight, nn.Parameter):  # weight (with decay)
             g1.append(v.weight)
     
-    modelcopy = deepcopy(model)
-    # count = 0
-    # with open ("t1.txt","w+") as s:
-    #   for name, param in model.named_parameters():
-    #     if (name.split(".")[-1] == "weight" and name.split(".")[-2]!="bn"):
-    #       print ("param numbers",param.numel(), file=s)
-    #       print (name, file=s)
-    #       possibility = np.unique(param.cpu().detach().numpy())
-    #       print("All {} possibility of conv1 weights:".format(len(possibility)), "\n", file=s)
-    #       print(possibility, "\n", file=s)
-    #       if (len(possibility)<=16):
-    #         count += 4*param.numel()
-    #       else: count += 16*param.numel()
-          
-    #   print ("###############################################################################", file=s)
-    #   for name, param in model.named_parameters():
-    #     if (name.split(".")[-1] == "weight" and name.split(".")[-2]=="bn"):
-    #       print ("param numbers",param.numel(), file=s)
-    #       print (name, file=s)
-    #       possibility = np.unique(param.cpu().detach().numpy())
-    #       print("All {} possibility of conv1 weights:".format(len(possibility)), "\n", file=s)
-    #       print(possibility, "\n", file=s)
-    #       count += 16*param.numel()
-    #   print("total parameter count: ",count, file=s)
-
     optimizer = autoOptimizer(g0, optimizer='SGD', method='quant',
-                          fp16_training=True, 
+                          fp16_training=cuda, 
                           quant_bias=False,
                           verbose=False,
                           #grad
@@ -244,31 +180,9 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
                           add_param_group=[{'params': g1, 'weight_decay': hyp['weight_decay']},{'params': g2}]
                           )
 
-    model = modelcopy
-    count = 0
-    with open ("t2.txt","w+") as s:
-      for name, param in model.named_parameters():
-        if (name.split(".")[-1] == "weight" and name.split(".")[-2]!="bn"):
-          print ("param numbers",param.numel(), file=s)
-          print (name, file=s)
-          possibility = np.unique(param.cpu().detach().numpy())
-          print("All {} possibility of conv1 weights:".format(len(possibility)), "\n", file=s)
-          print(possibility, "\n", file=s)
-          if (len(possibility)<=16):
-            count += 4*param.numel()
-          else: count += 16*param.numel()
-          
-      print ("###############################################################################", file=s)
-      for name, param in model.named_parameters():
-        if (name.split(".")[-1] == "weight" and name.split(".")[-2]=="bn"):
-          print ("param numbers",param.numel(), file=s)
-          print (name, file=s)
-          possibility = np.unique(param.cpu().detach().numpy())
-          print("All {} possibility of conv1 weights:".format(len(possibility)), "\n", file=s)
-          print(possibility, "\n", file=s)
-          count += 16*param.numel()
-      print("total parameter count: ",count, file=s)
-
+    if pretrained and 'activation_offsets' in ckpt:
+        start_from_ptq(optimizer, model, black_list)
+    LOGGER.info(f'Weights: {model_bits(model):,} bits')
     LOGGER.info(f"{colorstr('optimizer:')} {type(optimizer).__name__} with parameter groups "
                 f"{len(g0)} weight (no decay), {len(g1)} weight, {len(g2)} bias")
     del g0, g1, g2
@@ -307,7 +221,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
             LOGGER.info(f"{weights} has been trained for {ckpt['epoch']} epochs. Fine-tuning for {epochs} more epochs.")
             epochs += ckpt['epoch']  # finetune additional epochs
 
-        del ckpt, csd
+        del ckpt
 
 
     # Trainloader
@@ -399,8 +313,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
                       plots=False,
                       callbacks=callbacks,
                       compute_loss=compute_loss,
-                      half=True,
-                      cfg='yolov5s.pt')
+                      half=True)
       
 
     
@@ -475,7 +388,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
                 results, maps, _ = val.run(data_dict,
                                            batch_size=batch_size // WORLD_SIZE * 2,
                                            imgsz=imgsz,
-                                           model=ema.ema,
+                                           model=model,  # the quantized model; the average (EMA) has full-precision weights
                                            single_cls=single_cls,
                                            dataloader=val_loader,
                                            save_dir=save_dir,
@@ -503,7 +416,8 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
                         'optimizer': optimizer.state_dict(),                       # state_dict()僅保存和加載模型參數(需先構建好model再.load_dict))
                         'wandb_id': loggers.wandb.wandb_run.id if loggers.wandb else None,
                         'date': datetime.now().isoformat(),
-                        'black_list':black_list}
+                        'black_list': black_list,
+                        'activation_offsets': activation_offsets(model)}
 
                 # Save last, best and delete
                 torch.save(ckpt, last)
@@ -523,7 +437,7 @@ def train(hyp,  # path/to/hyp.yaml or hyp dictionary
         LOGGER.info(f'\n{epoch - start_epoch + 1} epochs completed in {(time.time() - t0) / 3600:.3f} hours.')
         for f in last, best:
             if f.exists():
-                strip_optimizer(f,model=deepcopy(de_parallel(model)).half(),ema=deepcopy(ema.ema).half())  # strip optimizers
+                strip_optimizer(f, model=deepcopy(de_parallel(model)))  # keep the FloatSD4 weights, not the average (EMA)
                 if f is best:
                     LOGGER.info(f'\nValidating {f}...')
                     results, _, _ = val.run(data_dict,

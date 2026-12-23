@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Outputs of the scripts
+runs/
+*.cache
+*.so
+
+# Downloaded weights and data
+*.pt
+!weights/*.pt
+weights/*Q.pt
+/datasets/
+wandb/
+
+.DS_Store

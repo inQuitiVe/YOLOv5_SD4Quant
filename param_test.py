@@ -4,8 +4,8 @@ import torch
 import torch.nn as nn
 import numpy as np
 
-pytorch_pt_file = "./MNIST/mnist_test.pt"
-state = torch.load(pytorch_pt_file)
+pytorch_pt_file = "mnist_test.pt"  # written by mnist_ex.py
+state = torch.load(pytorch_pt_file, weights_only=False)
 
 possible_list = [-64,-32,-16,-8,-4,-2,-1,0,1,2,4,8,16,32,64]
 

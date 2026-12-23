@@ -42,8 +42,8 @@ class FakeQuantize(Module):
                            provides a method to calculate scale and zero-point.
 
     """
-    def __init__(self, observer=MovingAverageMinMaxObserver, quant_min=0, quant_max=255, **observer_kwargs):
-        super(FakeQuantize, self).__init__()
+    def __init__(self, observer=MovingAverageMinMaxObserver, quant_min=0, quant_max=255, factory_kwargs=None, **observer_kwargs):
+        super(FakeQuantize, self).__init__()  # newer PyTorch passes factory_kwargs, which is not needed here
         assert quant_min <= quant_max, \
             'quant_min must be less than or equal to quant_max'
         self.quant_min = quant_min
@@ -106,23 +106,24 @@ class FakeQuantize(Module):
             self.zero_point.copy_(_zero_point)
 
         if self.fake_quant_enabled[0] == 1:
+            dtype = X.dtype
             if (self.log_scale):
                 X = X.float()
                 # X = Log_Preprocess_gpu(X, self.scale)
                 X = Log_Preprocess_cpu(X, self.scale)
-                X = X.half()
+                X = X.to(dtype)
 
             if self.qscheme == torch.per_channel_symmetric or self.qscheme == torch.per_channel_affine:
                 X = X.float()
-                X = torch.fake_quantize_per_channel_affine(X, self.scale, self.zero_point,
+                X = torch.fake_quantize_per_channel_affine(X, self.scale.float(), self.zero_point.int(),
                                                            self.ch_axis, self.quant_min, self.quant_max)
-                X = X.half()
+                X = X.to(dtype)
             else:
                 X = X.float()
                 X = torch.fake_quantize_per_tensor_affine(X, float(self.scale),
                                                           int(self.zero_point), self.quant_min,
                                                           self.quant_max)
-                X = X.half()
+                X = X.to(dtype)
         return X
 
     with_args = classmethod(_with_args)

@@ -22,7 +22,7 @@ from utils.torch_utils import select_device, time_sync
 
 #import autoSD
 from autoSD.optim import autoOptimizer, LossScaler
-from autoSD.nn import auto_insert
+from quant_model import insert_quantizers
 from autoSD.utils import get_checkpoint, load_checkpoint, Scale_Backward
 from models.yolo import Model
 
@@ -68,21 +68,11 @@ def run(weights=ROOT / 'yolov5s.pt',  # model.pt path(s)
 
     # Load model
     device = select_device(device)
-    model_train = Model("models/yolov5s.yaml", ch=3, nc=80, anchors=3).to(device)  # create
-    model_train = auto_insert(model_train, 
-                        act_quant_level=1,                               
-                        fp16_training=True, 
-                        keep_bn_fp32=True,
-                        act_forward_offset=12,
-                        act_forward_structure=[4,3], 
-                        act_forward_rounding='fp', 
-                        act_backward_offset=24, 
-                        act_backward_structure=[5,2], 
-                        act_backward_rounding='fp', 
-                        placement='inout', 
-                        exclude='no', 
-                        verbose=False,
-                        black_list=[])
+    half &= device.type != 'cpu'  # FP16 needs a GPU
+    black_list = torch.load(weights[0] if isinstance(weights, list) else weights,
+                            map_location='cpu', weights_only=False).get('black_list', [])
+    model_train = Model(ROOT / 'models/yolov5s.yaml', ch=3, nc=80, anchors=3).to(device)  # create
+    model_train = insert_quantizers(model_train, black_list, fp16=half)
     model = DetectMultiBackend(weights, device=device, dnn=dnn, data=data, model_train = model_train, fuse=False)
     stride, names, pt, jit, onnx, engine = model.stride, model.names, model.pt, model.jit, model.onnx, model.engine
     imgsz = check_img_size(imgsz, s=stride)  # check image size
@@ -219,7 +209,7 @@ def run(weights=ROOT / 'yolov5s.pt',  # model.pt path(s)
 
 def parse_opt():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--weights', nargs='+', type=str, default=ROOT / 'yolov5s.pt', help='model path(s)')
+    parser.add_argument('--weights', nargs='+', type=str, default=ROOT / 'weights/yolov5s-qat-floatsd4.pt', help='model path(s)')
     parser.add_argument('--source', type=str, default=ROOT / 'data/images', help='file/dir/URL/glob, 0 for webcam')
     parser.add_argument('--data', type=str, default=ROOT / 'data/coco128.yaml', help='(optional) dataset.yaml path')
     parser.add_argument('--imgsz', '--img', '--img-size', nargs='+', type=int, default=[640], help='inference size h,w')
