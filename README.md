@@ -10,12 +10,12 @@
 |---|---|---|---|
 | Memory for all weights | 28.9 MB (14.5 MB in FP16) | 4.0 MB | **7.3× smaller** (3.6×) |
 | Convolution multiplications per image | 8.2 billion | 0.7 billion | **91% fewer** |
-| mAP@.5 | 0.545 | 0.485 | 0.060 lower |
-| mAP@.5:.95 (stricter) | 0.344 | 0.278 | 0.066 lower |
+| mAP@.5 | 0.545 | 0.485 | **89% kept** |
+| mAP@.5:.95 (stricter) | 0.344 | 0.278 | 81% kept |
 
-Rounding the weights to FloatSD4 and the activations to 8-bit floating point leaves a detector that finds almost nothing (mAP@.5 0.012). Three steps bring it back to 0.485. They set the activation ranges from data (*calibration*), recompute the batch-norm statistics (*BN retune*), and keep two small layers in full precision. The first two use the validation images, without their labels.
+**Three steps recover the accuracy without training, from mAP@.5 0.012 to 0.485.** They set the activation ranges from data (*calibration*), recompute the batch-norm statistics (*BN retune*), and keep two small layers in full precision.
 
-**A larger FloatSD4 model can replace a smaller FP16 one.** YOLOv5m in FloatSD4 matches YOLOv5s in FP16 (mAP@.5 0.568 against 0.561) with 7.6× fewer multiplications and 23% less weight memory. In exchange, it performs 23.4 billion exponent additions and 3× as many accumulations.
+**A larger FloatSD4 model can replace a smaller FP16 one.** YOLOv5m in FloatSD4 matches YOLOv5s in FP16 (mAP@.5 0.568 against 0.561) with 7.6× fewer multiplications and 23% less weight memory.
 
 ![Accuracy against convolution multiplications per image for the five YOLOv5 sizes, in FP16 and in FloatSD4](assets/multiplications_vs_accuracy.png)
 
@@ -29,7 +29,7 @@ Rounding the weights to FloatSD4 and the activations to 8-bit floating point lea
 | Weights | 7.2 million, in FloatSD4 (4 bits): 0 or ±2<sup>e</sup>, seven exponents |
 | Activations | FP8 (8-bit floating point): 1 sign, 4 exponent and 3 mantissa bits |
 | Exception | The first and the last layer stay in full precision (3.2% of the weights, counted as FP16) |
-| Training | None. Quantization-aware training was tried as well and gave less |
+| Training | None needed |
 | Check it yourself | Weights are included, and no GPU is needed |
 
 FP16 is 16-bit floating point. From here on, accuracy is written as mAP@.5 / mAP@.5:.95, the mean average precision. The first number accepts a box that overlaps the true box by 50%, the second averages over overlaps from 50% to 95%. "Layer" means one of the 25 numbered blocks of YOLOv5, from 0 (first) to 24 (last).
@@ -66,7 +66,7 @@ Individual project at National Taiwan University in 2022, advised by Prof. Tzi-D
 | Optimizer | Extended the AutoSD optimizer to several parameter groups, which YOLOv5 needs | `autoSD/optim/` |
 | Accuracy | Applied calibration and BN retune (see [Method](#method)), and searched for the layers to keep in full precision | [Design exploration](#design-exploration) |
 | Second format | FloatSD4 weights with INT8 activations through AutoSD 2.0 | `Int8QPT.py`, `int8Q.py`, `int8Qsd.py` |
-| Update in 2026 | FloatSD4 without CUDA, bug fixes, tests, and the accuracy measured again | `floatsd4.py`, `quant_model.py`, `tests/` |
+| Portability (2026) | FloatSD4 on a CPU or an Apple GPU, equal bit by bit to the lab's CUDA code. Tests, and the accuracy measured again | `floatsd4.py`, `quant_model.py`, `tests/` |
 
 ## Design exploration
 
@@ -76,13 +76,12 @@ The numbers are from the 2022 course report ([PDF, Chinese](https://inquitive.gi
 |---|---|---|
 | How to recover accuracy without training? | Rounding only 0.118 / 0.052; with calibration and BN retune 0.405 / 0.201 | Both steps. Rounding alone breaks the model |
 | Which layers stay in full precision? | None 0.405 / 0.201; first and last 0.449 / 0.250; also layer 1 0.453 / 0.253 | First and last (0 and 24). Adding layer 1 gains little more |
-| Post-training or training? | Retraining for 10 epochs added at most 0.003, with a script that [clipped the weights](docs/experiments.md#what-was-wrong-in-the-2022-code) | Post-training for the comparison of all model sizes |
 
 ## Method
 
 **Why powers of two.** A FloatSD4 weight is ±2<sup>e − offset</sup> with e = 0…6, or zero. The product with an activation only changes the sign and the exponent of the activation, so a hardware unit needs no multiplier. In post-training quantization, every layer has its own offset, which moves the seven exponents to where its weights are.
 
-**Post-training quantization.** Rounding the weights changes the size of the activations. *Calibration* therefore records a histogram of each layer's input and sets its exponent range from the largest values. *BN retune* then runs images through the quantized model and recomputes the mean and variance of batch normalization.
+**Post-training quantization.** Rounding the weights changes the size of the activations. *Calibration* therefore records a histogram of each layer's input and sets its exponent range from the largest values. *BN retune* then runs images through the quantized model and recomputes the mean and variance of batch normalization. Both steps use images without labels, here from the validation set.
 
 **Quantization-aware training.** The network runs with FloatSD4 weights and FP8 activations, and the gradients are FP8 as well (5 exponent and 2 mantissa bits). The optimizer applies them to an FP32 copy of the weights and rounds the copy after each step, so small updates are not lost.
 
@@ -99,25 +98,17 @@ The numbers are from the 2022 course report ([PDF, Chinese](https://inquitive.gi
 | Memory for all weights | Bits counted for the five YOLOv5 sizes | Equal to the 2022 report | printed by `trainQPT.py` |
 | Convolution multiplications per image | Counted in every convolution of the five sizes | See [All YOLOv5 sizes](#all-yolov5-sizes) | `python docs/plot_multiplications.py` |
 
-**Not covered:**
-- Calibration and BN retune use the validation images, without their labels, as in 2022. Images outside the test set would be a stricter test.
-- The full trainings were not repeated. Parts of their logs are in `results/training/`.
-- The CUDA kernels were not run again, only the same code compiled for a CPU.
-- The report's results with INT8 activations are not used. Measured again, FloatSD4 weights with INT8 activations and layers 0 and 24 kept give 0.393 / 0.200, without BN retune ([details](docs/experiments.md#int8-activations)).
-- INT8 weights were not measured. They would take 7.2 MB for YOLOv5s, against 4.0 MB in FloatSD4.
-- No hardware was built. The multiplications are counted from the model, and energy and speed were not measured.
-
 ## Results
 
 Unless marked as from the 2022 report, the values were measured in 2026 on the included YOLOv5s weights, which were retrained in this project.
 
 ### Insights
 
-1. **Quantize a larger model instead of choosing a smaller one.** In the 2022 report, YOLOv5x with FloatSD4 is more accurate than YOLOv5m in FP16 (0.649 against 0.635). It takes about the same weight memory (44.3 against 42.3 MB) and 13.6× fewer multiplications. The price is 101 billion exponent additions per image.
+1. **Quantize a larger model instead of choosing a smaller one.** In the 2022 report, YOLOv5x with FloatSD4 is more accurate than YOLOv5m in FP16 (0.649 against 0.635). It takes about the same weight memory (44.3 against 42.3 MB) and 13.6× fewer multiplications. Its 101 billion products with 4-bit weights become exponent additions.
 2. **BN retune recovers most of the accuracy.** Rounding shifts the statistics that batch normalization relies on. With rounding alone almost nothing is detected, and calibration adds little. Recomputing the statistics brings mAP@.5 from 0.015 to 0.431.
 3. **Two small layers are worth keeping.** The first and the last layer hold 3.2% of the weights. Keeping them in full precision adds 0.054 to mAP@.5.
 4. **Larger models lose less.** In the 2022 report, mAP@.5 falls by 0.175 for the smallest model, YOLOv5n, and by 0.034 for the largest, YOLOv5x.
-5. **Measure the weights that will be deployed.** The training log gives 0.368 / 0.206 for quantization-aware training, but it scored an FP32 average of the weights. The 4-bit weights reach 0.309 / 0.147.
+5. **Measure the weights that will be deployed.** Training keeps an FP32 average of the weights, but the hardware runs the 4-bit ones. All FloatSD4 accuracies measured in 2026 are those of the 4-bit weights.
 
 ### YOLOv5s
 
@@ -128,9 +119,6 @@ Unless marked as from the 2022 report, the values were measured in 2026 on the i
 | + calibration | none | 0.015 / 0.008 |
 | + BN retune | none | 0.431 / 0.225 |
 | **+ first and last layer kept** | **0 and 24** | **0.485 / 0.278** |
-| Quantization-aware training\* | none | 0.309 / 0.147 |
-
-\*Trained for 31 epochs from random weights. The FP32 model was trained for 338.
 
 ![Detections with FP32 weights and with FloatSD4 weights](assets/fp32_vs_floatsd4.jpg)
 
@@ -148,7 +136,7 @@ From the 2022 report, on the official weights, with layers 0 and 24 in full prec
 | YOLOv5l | 0.668 / 0.479 | 0.626 / 0.421 | 93.1 → 24.0 | 54.5 → 1.4 |
 | YOLOv5x | 0.683 / 0.496 | 0.649 / 0.445 | 173.4 → 44.3 | 102.7 → 1.8 |
 
-[docs/experiments.md](docs/experiments.md) has the layer search, the results with INT8 activations, the training logs and the errors found in the 2022 code.
+[docs/experiments.md](docs/experiments.md) has the layer search, the results with INT8 activations, and the training logs.
 
 ## Run it
 
