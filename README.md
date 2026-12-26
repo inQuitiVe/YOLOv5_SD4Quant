@@ -2,9 +2,13 @@
 
 [![CI](https://github.com/inQuitiVe/floatsd4-yolo/actions/workflows/ci.yml/badge.svg)](https://github.com/inQuitiVe/floatsd4-yolo/actions/workflows/ci.yml)
 
+![The same detections with 28.9 MB of FP32 weights and with 4.0 MB of FloatSD4 weights](assets/fp32_vs_floatsd4.jpg)
+
+*YOLOv5s before and after FloatSD4, quantized without training. The weights shrink from 28.9 to 4.0 MB, and on this image both find the same five objects.*
+
 **Why it is needed.** For each 640 × 640 image, the object detector YOLOv5s performs 8.2 billion multiplications with 28.9 MB of 32-bit floating-point (FP32) weights. A hardware accelerator pays for both, in multipliers and in memory. FloatSD4 reduces both with one format. It stores a weight in 4 bits as zero or a signed power of two, so a multiplication becomes an addition of exponents. The lab that developed the tools had used them on image classification, and whether the format holds for a larger and more complex model was open.
 
-**What I contributed.** I brought the lab's FloatSD4 tools to YOLOv5 and found the steps that recover its accuracy without training. YOLOv5s keeps 89% of its mAP@.5, the main measure of detection accuracy in this project:
+**What it does.** This project brings the lab's FloatSD4 tools to YOLOv5 and recovers most of its accuracy without training. YOLOv5s keeps 89% of its mAP@.5, the main measure of detection accuracy in this project:
 
 | YOLOv5s on COCO | FP32 | FloatSD4 | Change |
 |---|---|---|---|
@@ -55,16 +59,16 @@ flowchart TB
     qat --> out
 ```
 
-## What I did
+## How it was built
 
-Individual project at National Taiwan University in 2022, advised by Prof. Tzi-Dar Chiueh. YOLOv5 is by Ultralytics. The two quantization packages, AutoSD 1.0 (`autoSD/`) and 2.0 (`int_quantization/`), come from his lab.
+YOLOv5 is by Ultralytics. The two quantization packages, AutoSD 1.0 (`autoSD/`) and 2.0 (`int_quantization/`), come from the lab of Prof. Tzi-Dar Chiueh.
 
 | Stage | Work | Where |
 |---|---|---|
-| Baseline | Retrained YOLOv5s in FP32 for 338 epochs | `results/training/yolov337/` |
-| Integration | Put the quantizers into YOLOv5's training, validation and detection | `trainQAT.py`, `trainQPT.py`, `valQ.py`, `detectQ.py` |
-| Optimizer | Extended the AutoSD optimizer to several parameter groups, which YOLOv5 needs | `autoSD/optim/` |
-| Accuracy | Applied calibration and BN retune (see [Method](#method)), and searched for the layers to keep in full precision | [Design exploration](#design-exploration) |
+| Baseline | YOLOv5s retrained in FP32 for 338 epochs | `results/training/yolov337/` |
+| Integration | The quantizers in YOLOv5's training, validation and detection | `trainQAT.py`, `trainQPT.py`, `valQ.py`, `detectQ.py` |
+| Optimizer | The AutoSD optimizer extended to several parameter groups, which YOLOv5 needs | `autoSD/optim/` |
+| Accuracy | Calibration and BN retune (see [Method](#method)), and a search for the layers to keep in full precision | [Design exploration](#design-exploration) |
 | Second format | FloatSD4 weights with INT8 activations through AutoSD 2.0 | `Int8QPT.py`, `int8Q.py`, `int8Qsd.py` |
 | Portability (2026) | FloatSD4 on a CPU or an Apple GPU, equal bit by bit to the lab's CUDA code. Tests, and the accuracy measured again | `floatsd4.py`, `quant_model.py`, `tests/` |
 
@@ -119,10 +123,6 @@ Unless marked as from the 2022 report, the values were measured in 2026 on the i
 | + calibration | none | 0.015 / 0.008 |
 | + BN retune | none | 0.431 / 0.225 |
 | **+ first and last layer kept** | **0 and 24** | **0.485 / 0.278** |
-
-![Detections with FP32 weights and with FloatSD4 weights](assets/fp32_vs_floatsd4.jpg)
-
-*Post-training quantized YOLOv5s. On this image it finds the same five objects as the FP32 model.*
 
 ### All YOLOv5 sizes
 
@@ -185,6 +185,8 @@ tests/, docs/                 tests and detailed experiments
 The other files are from YOLOv5.
 
 ## Credits
+
+Individual project at National Taiwan University, 2022, advised by Prof. Tzi-Dar Chiueh.
 
 - YOLOv5 by [Ultralytics](https://github.com/ultralytics/yolov5), GPL-3.0, which is also the license of this repository.
 - FloatSD4 follows P.-C. Lin et al., "FloatSD: A new weight representation and associated update method for efficient convolutional neural network training", IEEE JETCAS 9(2), 2019.
