@@ -23,7 +23,7 @@
 
 ![Accuracy against convolution multiplications per image for the five YOLOv5 sizes, in FP16 and in FloatSD4](assets/multiplications_vs_accuracy.png)
 
-*The letters are the YOLOv5 sizes. Products with a FloatSD4 weight are exponent additions and are not counted, nor are batch normalization and the activation function. The accuracy is from the 2022 report, on the official YOLOv5 weights, where YOLOv5s falls from 0.561 to 0.449. The table above uses the weights retrained in this project.*
+*The letters are the YOLOv5 sizes. Products with a FloatSD4 weight are exponent additions and are not counted, nor are batch normalization and the activation function. The accuracy is from the course report, on the official YOLOv5 weights, where YOLOv5s falls from 0.561 to 0.449. The table above uses the weights retrained in this project.*
 
 ## At a glance
 
@@ -70,11 +70,11 @@ YOLOv5 is by Ultralytics. The two quantization packages, AutoSD 1.0 (`autoSD/`) 
 | Optimizer | The AutoSD optimizer extended to several parameter groups, which YOLOv5 needs | `autoSD/optim/` |
 | Accuracy | Calibration and BN retune (see [Method](#method)), and a search for the layers to keep in full precision | [Design exploration](#design-exploration) |
 | Second format | FloatSD4 weights with INT8 activations through AutoSD 2.0 | `Int8QPT.py`, `int8Q.py`, `int8Qsd.py` |
-| Portability (2026) | FloatSD4 on a CPU or an Apple GPU, equal bit by bit to the lab's CUDA code. Tests, and the accuracy measured again | `floatsd4.py`, `quant_model.py`, `tests/` |
+| Portability | FloatSD4 on a CPU or an Apple GPU, equal bit by bit to the lab's CUDA code, with tests and accuracy measurements | `floatsd4.py`, `quant_model.py`, `tests/` |
 
 ## Design exploration
 
-The numbers are from the 2022 course report ([PDF, Chinese](https://inquitive.github.io/assets/docs/floatsd4-yolo-report.pdf)), for the official YOLOv5s weights (0.561 / 0.361 before quantization). [Results](#results) uses other weights, so compare these numbers only within this table.
+The numbers are from the course report ([PDF, Chinese](https://inquitive.github.io/assets/docs/floatsd4-yolo-report.pdf)), for the official YOLOv5s weights (0.561 / 0.361 before quantization). [Results](#results) uses other weights, so compare these numbers only within this table.
 
 | Question | Options and accuracy | Choice and reason |
 |---|---|---|
@@ -99,20 +99,20 @@ The numbers are from the 2022 course report ([PDF, Chinese](https://inquitive.gi
 | Quantization and training scripts | Short runs on two images, on a CPU | Run (also in CI) | `pytest tests/test_scripts.py` |
 | FP32 accuracy | 5,000 validation images | Equal to the training log | see [Run it](#run-it) |
 | 4-bit accuracy | Same images | See [Results](#results) | see [Run it](#run-it) |
-| Memory for all weights | Bits counted for the five YOLOv5 sizes | Equal to the 2022 report | printed by `trainQPT.py` |
+| Memory for all weights | Bits counted for the five YOLOv5 sizes | Equal to the course report | printed by `trainQPT.py` |
 | Convolution multiplications per image | Counted in every convolution of the five sizes | See [All YOLOv5 sizes](#all-yolov5-sizes) | `python docs/plot_multiplications.py` |
 
 ## Results
 
-Unless marked as from the 2022 report, the values were measured in 2026 on the included YOLOv5s weights, which were retrained in this project.
+Unless marked as from the course report, the values were measured on the included YOLOv5s weights, which were retrained in this project.
 
 ### Insights
 
-1. **Quantize a larger model instead of choosing a smaller one.** In the 2022 report, YOLOv5x with FloatSD4 is more accurate than YOLOv5m in FP16 (0.649 against 0.635). It takes about the same weight memory (44.3 against 42.3 MB) and 13.6× fewer multiplications. Its 101 billion products with 4-bit weights become exponent additions.
+1. **Quantize a larger model instead of choosing a smaller one.** In the course report, YOLOv5x with FloatSD4 is more accurate than YOLOv5m in FP16 (0.649 against 0.635). It takes about the same weight memory (44.3 against 42.3 MB) and 13.6× fewer multiplications. Its 101 billion products with 4-bit weights become exponent additions.
 2. **BN retune recovers most of the accuracy.** Rounding shifts the statistics that batch normalization relies on. With rounding alone almost nothing is detected, and calibration adds little. Recomputing the statistics brings mAP@.5 from 0.015 to 0.431.
 3. **Two small layers are worth keeping.** The first and the last layer hold 3.2% of the weights. Keeping them in full precision adds 0.054 to mAP@.5.
-4. **Larger models lose less.** In the 2022 report, mAP@.5 falls by 0.175 for the smallest model, YOLOv5n, and by 0.034 for the largest, YOLOv5x.
-5. **Measure the weights that will be deployed.** Training keeps an FP32 average of the weights, but the hardware runs the 4-bit ones. All FloatSD4 accuracies measured in 2026 are those of the 4-bit weights.
+4. **Larger models lose less.** In the course report, mAP@.5 falls by 0.175 for the smallest model, YOLOv5n, and by 0.034 for the largest, YOLOv5x.
+5. **Measure the weights that will be deployed.** Training keeps an FP32 average of the weights, but the hardware runs the 4-bit ones. All FloatSD4 accuracies measured on the included weights are those of the 4-bit weights.
 
 ### YOLOv5s
 
@@ -126,7 +126,7 @@ Unless marked as from the 2022 report, the values were measured in 2026 on the i
 
 ### All YOLOv5 sizes
 
-From the 2022 report, on the official weights, with layers 0 and 24 in full precision. The memory and the multiplications were computed again in 2026.
+Accuracy is from the course report, on the official weights, with layers 0 and 24 in full precision. Memory and multiplications are counted from the models.
 
 | Model | Original accuracy | FloatSD4 accuracy | Weight memory, FP16 → FloatSD4 (MB) | Convolution multiplications per image (billions) |
 |---|---|---|---|---|
